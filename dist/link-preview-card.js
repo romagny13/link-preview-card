@@ -45,10 +45,10 @@
     '  display: none;',
     '  flex-direction: column;',
     '  align-items: center;',
-    '  width: 200px;',
+    '  width: 176px;',
     '  box-sizing: border-box;',
-    '  padding: 22px 18px 18px;',
-    '  border-radius: 26px;',
+    '  padding: 16px 14px 14px;',
+    '  border-radius: 22px;',
     '  background: linear-gradient(160deg, #fdf4ff 0%, #f2f4ff 55%, #eefcf7 100%);',
     '  box-shadow: 0 14px 34px rgba(148, 130, 255, 0.20), 0 2px 8px rgba(148, 130, 255, 0.10);',
     '  border: 1px solid rgba(255, 255, 255, 0.7);',
@@ -66,8 +66,7 @@
     '.lpc-card::after {',
     '  content: "";',
     '  position: absolute;',
-    '  bottom: -8px;',
-    '  left: 50%;',
+    '  left: var(--lpc-tail-left, 50%);',
     '  width: 16px;',
     '  height: 16px;',
     '  background: #f0eefc;',
@@ -75,12 +74,18 @@
     '  transform: translateX(-50%) rotate(45deg);',
     '  box-shadow: 3px 3px 8px rgba(148, 130, 255, 0.12);',
     '}',
+    '.lpc-card[data-placement="bottom"]::after {',
+    '  top: -8px;', /* la card est sous le lien -> la pointe remonte vers lui */
+    '}',
+    '.lpc-card[data-placement="top"]::after {',
+    '  bottom: -8px;', /* la card est au-dessus du lien -> la pointe descend vers lui */
+    '}',
     '.lpc-avatar {',
     '  position: relative;',
-    '  width: 76px;',
-    '  height: 76px;',
+    '  width: 72px;',
+    '  height: 72px;',
     '  flex: 0 0 auto;',
-    '  margin-bottom: 12px;',
+    '  margin-bottom: 10px;',
     '  border-radius: 50%;',
     '  overflow: hidden;',
     '  background: #ffffff;',
@@ -165,9 +170,12 @@
 
   /**
    * Calcule la position de la card par rapport au lien survolé,
-   * en évitant de sortir de l'écran.
+   * en évitant de sortir de l'écran. La card est centrée horizontalement
+   * sur le lien ; si elle doit être recalée pour rester dans l'écran,
+   * `tailLeft` indique où repositionner la pointe (en px, relatif au bord
+   * gauche de la card) pour qu'elle continue à pointer vers le lien.
    *
-   * @param {{top:number,bottom:number,left:number,right:number}} triggerRect
+   * @param {{top:number,bottom:number,left:number,right:number,width:number}} triggerRect
    * @param {{width:number,height:number}} cardSize
    * @param {{width:number,height:number}} viewport
    * @param {number} offset
@@ -175,8 +183,10 @@
   function computePosition(triggerRect, cardSize, viewport, offset) {
     offset = typeof offset === 'number' ? offset : 12;
 
-    var left = triggerRect.left;
-    if (left + cardSize.width > viewport.width) {
+    var triggerCenter = triggerRect.left + triggerRect.width / 2;
+    var left = triggerCenter - cardSize.width / 2;
+
+    if (left + cardSize.width > viewport.width - offset) {
       left = viewport.width - cardSize.width - offset;
     }
     if (left < offset) {
@@ -194,7 +204,19 @@
       }
     }
 
-    return { top: top, left: left, placement: placement };
+    // Position de la pointe relative au bord gauche de la card, bornée
+    // pour ne jamais sortir visuellement du corps arrondi de la bulle.
+    var minTail = 18;
+    var maxTail = cardSize.width - 18;
+    var tailLeft = triggerCenter - left;
+    if (tailLeft < minTail) {
+      tailLeft = minTail;
+    }
+    if (tailLeft > maxTail) {
+      tailLeft = maxTail;
+    }
+
+    return { top: top, left: left, placement: placement, tailLeft: tailLeft };
   }
 
   /**
@@ -404,7 +426,7 @@
     this._fillContent(target);
 
     this.card.style.visibility = 'hidden';
-    this.card.style.display = 'block';
+    this.card.style.display = 'flex';
 
     var triggerRect = target.getBoundingClientRect();
     var cardRect = this.card.getBoundingClientRect();
@@ -418,6 +440,7 @@
 
     this.card.style.top = (pos.top + window.scrollY) + 'px';
     this.card.style.left = (pos.left + window.scrollX) + 'px';
+    this.card.style.setProperty('--lpc-tail-left', pos.tailLeft + 'px');
     this.card.setAttribute('data-placement', pos.placement);
 
     this.card.style.visibility = 'visible';
