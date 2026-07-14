@@ -18,8 +18,21 @@
  *   data-card-subtitle (texte secondaire, ex: "YouTube")
  *   data-card-desc     (description courte, optionnelle)
  *
- * La classe est écrite en ES5 volontaire (pas de sucre syntaxique caché)
- * pour rester simple à lire, patcher et tester (Node/Jest + jsdom).
+ * ---------------------------------------------------------------------
+ * Organisation du fichier (pensée pour le test unitaire) :
+ *   1. Style injecté (CSS_TEXT + injectStyles)
+ *   2. Fonctions PURES (aucun DOM, aucun effet de bord) : orientation,
+ *      positionnement, fusion d'options, garde-fous de survol...
+ *   3. Fonctions "cache" (sessionStorage, effets de bord isolés et
+ *      protégés par try/catch)
+ *   4. Fonctions DOM courtes, à responsabilité unique (une seule tâche :
+ *      afficher l'image, afficher le repli, remplir le texte...)
+ *   5. Classe LinkPreviewCard : ses méthodes ne font qu'ORCHESTRER les
+ *      fonctions ci-dessus, elles ne portent quasiment aucune logique
+ *      propre. Chaque fonction ci-dessus est exposée en statique sur
+ *      LinkPreviewCard pour pouvoir être testée indépendamment du DOM
+ *      réel (jsdom) ou avec de simples objets/mocks.
+ * ---------------------------------------------------------------------
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -30,9 +43,9 @@
 }(typeof window !== 'undefined' ? window : this, function () {
   'use strict';
 
-  // ---------------------------------------------------------------------
-  // Style injecté par le plugin (palette douce / rêveuse, sans traits noirs)
-  // ---------------------------------------------------------------------
+  // =======================================================================
+  // 1. STYLE INJECTÉ (palette douce / rêveuse, sans traits noirs)
+  // =======================================================================
 
   var STYLE_ELEMENT_ID = 'lpc-injected-styles';
 
@@ -45,9 +58,9 @@
     '  display: none;',
     '  flex-direction: column;',
     '  align-items: center;',
-    '  width: 176px;',
+    '  width: 208px;',
     '  box-sizing: border-box;',
-    '  padding: 16px 14px 14px;',
+    '  padding: 20px 16px 16px;',
     '  border-radius: 22px;',
     '  background: linear-gradient(160deg, #fdf4ff 0%, #f2f4ff 55%, #eefcf7 100%);',
     '  box-shadow: 0 14px 34px rgba(148, 130, 255, 0.20), 0 2px 8px rgba(148, 130, 255, 0.10);',
@@ -82,20 +95,47 @@
     '}',
     '.lpc-avatar {',
     '  position: relative;',
-    '  width: 72px;',
-    '  height: 72px;',
+    '  width: 104px;',
+    '  height: 104px;',
     '  flex: 0 0 auto;',
-    '  margin-bottom: 10px;',
+    '  margin-bottom: 12px;',
     '  border-radius: 50%;',
     '  overflow: hidden;',
     '  background: #ffffff;',
-    '  box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.8), 0 6px 16px rgba(148, 130, 255, 0.25);',
+    '  box-shadow: 0 0 0 5px rgba(255, 255, 255, 0.85), 0 8px 20px rgba(148, 130, 255, 0.28);',
+    '  transition: width 140ms ease, height 140ms ease, border-radius 140ms ease;',
+    '}',
+    /* Portrait très vertical : on sort du cercle strict pour un format
+       "badge" plus haut que large, ce qui réduit le zoom de object-fit
+       et évite de couper le visage (cf. rendu IMDB à corriger). */
+    '.lpc-card[data-avatar-orientation="portrait"] .lpc-avatar {',
+    '  width: 100px;',
+    '  height: 132px;',
+    '  border-radius: 30px;',
+    '}',
+    /* Paysage large : légère variante, plus basse que haute, cohérente
+       avec le crop object-position appliqué plus bas. */
+    '.lpc-card[data-avatar-orientation="landscape"] .lpc-avatar {',
+    '  width: 112px;',
+    '  height: 92px;',
+    '  border-radius: 24px;',
     '}',
     '.lpc-avatar-img {',
     '  width: 100%;',
     '  height: 100%;',
     '  object-fit: cover;',
+    '  object-position: center center;',
     '  display: none;',
+    '}',
+    /* Portrait : on ancre le crop vers le haut pour garder le visage
+       plutôt que de centrer brutalement (qui coupe souvent le front). */
+    '.lpc-card[data-avatar-orientation="portrait"] .lpc-avatar-img {',
+    '  object-position: center 15%;',
+    '}',
+    /* Paysage très large : on ancre légèrement vers le haut aussi,
+       les sujets étant rarement collés au bord inférieur du cadre. */
+    '.lpc-card[data-avatar-orientation="landscape"] .lpc-avatar-img {',
+    '  object-position: center 35%;',
     '}',
     '.lpc-avatar-fallback {',
     '  width: 100%;',
@@ -103,17 +143,24 @@
     '  display: none;',
     '  align-items: center;',
     '  justify-content: center;',
-    '  font-size: 26px;',
+    '  font-size: 36px;',
     '  font-weight: 700;',
     '  color: #ffffff;',
     '  background: linear-gradient(135deg, #c4b5fd, #93c5fd);',
+    '  transition: opacity 120ms ease;',
+    '}',
+    /* État de chargement : le fallback (lettre) sert aussi de placeholder
+       pendant le fetch de la nouvelle image, légèrement estompé pour
+       signaler "en cours" sans figer sur une lettre à pleine opacité. */
+    '.lpc-avatar-fallback.lpc-loading {',
+    '  opacity: 0.55;',
     '}',
     '.lpc-body {',
     '  text-align: center;',
     '  max-width: 100%;',
     '}',
     '.lpc-title {',
-    '  font-size: 14.5px;',
+    '  font-size: 15.5px;',
     '  font-weight: 700;',
     '  color: #4c3b6b;',
     '  line-height: 1.3;',
@@ -122,24 +169,73 @@
     '  text-overflow: ellipsis;',
     '}',
     '.lpc-subtitle {',
-    '  margin-top: 2px;',
-    '  font-size: 10.5px;',
+    '  margin-top: 3px;',
+    '  font-size: 11px;',
     '  font-weight: 600;',
     '  color: #ec7fb3;',
     '  text-transform: uppercase;',
     '  letter-spacing: 0.06em;',
     '}',
     '.lpc-desc {',
-    '  margin-top: 8px;',
-    '  font-size: 12px;',
+    '  margin-top: 9px;',
+    '  font-size: 12.5px;',
     '  line-height: 1.4;',
     '  color: #8b81a8;',
+    '}',
+    /* -------------------------------------------------------------- */
+    /* Style des liens porteurs d'une card : on veut qu'ils se          */
+    /* distinguent d'un lien "normal" du site (affordance visuelle),    */
+    /* dans la même palette douce que les cards (violet/rose), sans     */
+    /* dépendre d'une classe ajoutée manuellement par l'intégrateur --  */
+    /* on cible directement les data-attributs utilisés par le plugin.  */
+    'a[data-card-title], a[data-card-image] {',
+    '  position: relative;',
+    '  color: inherit;',
+    '  text-decoration: none;',
+    '  background-image: linear-gradient(90deg, #c4b5fd, #ec7fb3);',
+    '  background-repeat: no-repeat;',
+    '  background-position: 0 100%;',
+    '  background-size: 100% 1px;',
+    '  padding-bottom: 1px;',
+    '  transition: background-size 160ms ease, color 160ms ease;',
+    '}',
+    /* petit indicateur qui rappelle visuellement l'avatar de la card */
+    'a[data-card-title]::after, a[data-card-image]::after {',
+    '  content: "";',
+    '  display: inline-block;',
+    '  width: 5px;',
+    '  height: 5px;',
+    '  margin-left: 4px;',
+    '  margin-bottom: 2px;',
+    '  border-radius: 50%;',
+    '  background: linear-gradient(135deg, #c4b5fd, #93c5fd);',
+    '  vertical-align: middle;',
+    '  opacity: 0.75;',
+    '  transition: opacity 160ms ease, transform 160ms ease;',
+    '}',
+    /* survol direct du lien : renforce le dégradé + l'indicateur */
+    'a[data-card-title]:hover, a[data-card-image]:hover {',
+    '  background-size: 100% 2px;',
+    '}',
+    'a[data-card-title]:hover::after, a[data-card-image]:hover::after {',
+    '  opacity: 1;',
+    '  transform: scale(1.3);',
+    '}',
+    /* état actif : posé/retiré par le plugin tant que la card associée */
+    /* est affichée (y compris quand la souris est passée sur la card   */
+    /* elle-même) -- garde le lien visuellement "connecté" à sa card.   */
+    'a[data-card-title].lpc-link-active, a[data-card-image].lpc-link-active {',
+    '  color: #6d5bd0;',
+    '  background-size: 100% 2px;',
+    '}',
+    'a[data-card-title].lpc-link-active::after, a[data-card-image].lpc-link-active::after {',
+    '  opacity: 1;',
+    '  transform: scale(1.3);',
     '}'
   ].join('\n');
 
   /**
    * Injecte le <style> du plugin une seule fois dans le document donné.
-   * Exposée en statique pour être testable (jsdom) sans dépendre d'un vrai navigateur.
    */
   function injectStyles(doc) {
     doc = doc || (typeof document !== 'undefined' ? document : null);
@@ -152,13 +248,13 @@
     doc.head.appendChild(style);
   }
 
-  // ---------------------------------------------------------------------
-  // Fonctions pures (faciles à tester unitairement, sans DOM réel)
-  // ---------------------------------------------------------------------
+  // =======================================================================
+  // 2. FONCTIONS PURES — aucun DOM, aucun effet de bord, faciles à tester
+  //    avec de simples valeurs/objets (pas besoin de jsdom).
+  // =======================================================================
 
   /**
    * Détermine si l'appareil courant permet un vrai survol à la souris.
-   * On désactive volontairement la card sur mobile/tactile.
    */
   function isHoverCapable(win) {
     win = win || (typeof window !== 'undefined' ? window : null);
@@ -169,11 +265,32 @@
   }
 
   /**
-   * Calcule la position de la card par rapport au lien survolé,
-   * en évitant de sortir de l'écran. La card est centrée horizontalement
-   * sur le lien ; si elle doit être recalée pour rester dans l'écran,
-   * `tailLeft` indique où repositionner la pointe (en px, relatif au bord
-   * gauche de la card) pour qu'elle continue à pointer vers le lien.
+   * Classe une image en 'portrait' / 'landscape' / 'square' à partir de
+   * ses dimensions naturelles.
+   */
+  function classifyOrientation(width, height, tolerance) {
+    tolerance = typeof tolerance === 'number' ? tolerance : 0.08;
+    if (!width || !height) {
+      return 'square';
+    }
+    var ratio = width / height;
+    if (Math.abs(ratio - 1) <= tolerance) {
+      return 'square';
+    }
+    return ratio > 1 ? 'landscape' : 'portrait';
+  }
+
+  /**
+   * Construit l'entrée de cache correspondant à une image chargée avec
+   * succès (orientation calculée à partir de ses dimensions naturelles).
+   */
+  function buildAvatarCacheEntry(naturalWidth, naturalHeight, tolerance) {
+    return { ok: true, orientation: classifyOrientation(naturalWidth, naturalHeight, tolerance) };
+  }
+
+  /**
+   * Calcule la position de la card par rapport au lien survolé, en
+   * évitant de sortir de l'écran.
    *
    * @param {{top:number,bottom:number,left:number,right:number,width:number}} triggerRect
    * @param {{width:number,height:number}} cardSize
@@ -204,8 +321,6 @@
       }
     }
 
-    // Position de la pointe relative au bord gauche de la card, bornée
-    // pour ne jamais sortir visuellement du corps arrondi de la bulle.
     var minTail = 18;
     var maxTail = cardSize.width - 18;
     var tailLeft = triggerCenter - left;
@@ -217,6 +332,44 @@
     }
 
     return { top: top, left: left, placement: placement, tailLeft: tailLeft };
+  }
+
+  /**
+   * Choisit, parmi les rects renvoyés par getClientRects(), celui qui
+   * correspond réellement à la ligne survolée par le curseur (un lien
+   * inline qui wrap sur plusieurs lignes renvoie sinon une boîte
+   * englobante fausse via getBoundingClientRect()).
+   */
+  function pickRectForPointer(target, pointerY) {
+    var rects = target.getClientRects ? target.getClientRects() : null;
+
+    if (!rects || rects.length === 0) {
+      return target.getBoundingClientRect();
+    }
+    if (rects.length === 1) {
+      return rects[0];
+    }
+    if (typeof pointerY !== 'number') {
+      return rects[0];
+    }
+
+    var i;
+    for (i = 0; i < rects.length; i++) {
+      if (pointerY >= rects[i].top && pointerY <= rects[i].bottom) {
+        return rects[i];
+      }
+    }
+
+    var closest = rects[0];
+    var best = Math.abs((rects[0].top + rects[0].bottom) / 2 - pointerY);
+    for (i = 1; i < rects.length; i++) {
+      var d = Math.abs((rects[i].top + rects[i].bottom) / 2 - pointerY);
+      if (d < best) {
+        best = d;
+        closest = rects[i];
+      }
+    }
+    return closest;
   }
 
   /**
@@ -236,48 +389,349 @@
   }
 
   /**
-   * Première lettre visible d'un titre, utilisée comme avatar de repli
-   * quand aucune image n'est fournie.
+   * Première lettre visible d'un titre, utilisée comme avatar de repli.
    */
   function initialOf(title) {
     var trimmed = (title || '').trim();
     return trimmed ? trimmed.charAt(0).toUpperCase() : '?';
   }
 
-  // ---------------------------------------------------------------------
-  // Classe principale
-  // ---------------------------------------------------------------------
+  /**
+   * Fusionne deux objets d'options à plat (overrides > defaults),
+   * sans muter aucun des deux arguments.
+   */
+  function mergeOptions(defaults, overrides) {
+    var result = {};
+    var key;
+    for (key in defaults) {
+      if (Object.prototype.hasOwnProperty.call(defaults, key)) {
+        result[key] = defaults[key];
+      }
+    }
+    if (overrides) {
+      for (key in overrides) {
+        if (Object.prototype.hasOwnProperty.call(overrides, key)) {
+          result[key] = overrides[key];
+        }
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Garde-fou du survol : faut-il ignorer cet événement mouseover ?
+   * (pas de cible correspondant au sélecteur, ou déjà sur la même cible)
+   */
+  function shouldIgnoreHover(target, currentTarget) {
+    return !target || target === currentTarget;
+  }
+
+  /**
+   * Sur mouseout : la souris est-elle en fait restée "à l'intérieur"
+   * logique du lien ou de la card (donc pas une vraie sortie) ?
+   */
+  function isStillInsideOnMouseOut(relatedTarget, target, card) {
+    if (!relatedTarget) {
+      return false;
+    }
+    if (target && target.contains(relatedTarget)) {
+      return true;
+    }
+    return !!(card && card.contains(relatedTarget));
+  }
+
+  /**
+   * Construit un objet {width, height} de viewport à partir d'un objet
+   * window-like (window par défaut). Isolé pour rester testable avec un
+   * simple mock {innerWidth, innerHeight}.
+   */
+  function getViewportSize(win) {
+    win = win || (typeof window !== 'undefined' ? window : null);
+    return {
+      width: win ? win.innerWidth : 0,
+      height: win ? win.innerHeight : 0
+    };
+  }
+
+  // =======================================================================
+  // 3. CACHE (sessionStorage) — effets de bord isolés et protégés
+  // =======================================================================
+  //
+  // On ne met PAS les octets de l'image en cache ici (ça nécessiterait de
+  // dessiner l'image dans un <canvas> pour en extraire un data URI, ce qui
+  // échoue avec une erreur de sécurité "tainted canvas" sur la plupart des
+  // CDN d'avatars qui n'envoient pas d'en-tête CORS Access-Control-Allow-
+  // Origin). On met en cache uniquement le RÉSULTAT (succès/échec +
+  // orientation détectée) pour une URL donnée, le temps de la session.
+
+  var CACHE_KEY_PREFIX = 'lpc:img:';
+
+  /** Construit la clé de stockage pour une URL d'image donnée. */
+  function buildCacheKey(url) {
+    return CACHE_KEY_PREFIX + url;
+  }
+
+  /** JSON.parse défensif : ne lève jamais, retourne null en cas d'échec. */
+  function safeJsonParse(raw) {
+    if (!raw) {
+      return null;
+    }
+    try {
+      return JSON.parse(raw);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /**
+   * Retourne le sessionStorage si disponible et réellement utilisable,
+   * sinon null (SSR, navigation privée stricte, stockage désactivé...).
+   */
+  function getSessionStore() {
+    try {
+      if (typeof sessionStorage === 'undefined' || !sessionStorage) {
+        return null;
+      }
+      var probeKey = CACHE_KEY_PREFIX + '__probe__';
+      sessionStorage.setItem(probeKey, '1');
+      sessionStorage.removeItem(probeKey);
+      return sessionStorage;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /**
+   * Lit le résultat en cache pour une URL d'image donnée.
+   * Retourne { ok: true, orientation: string } | { ok: false } | null.
+   */
+  function readImageCache(url) {
+    var store = getSessionStore();
+    if (!store || !url) {
+      return null;
+    }
+    try {
+      return safeJsonParse(store.getItem(buildCacheKey(url)));
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /**
+   * Écrit le résultat de chargement d'une URL d'image dans le cache.
+   * Échoue silencieusement (quota dépassé, stockage désactivé...).
+   */
+  function writeImageCache(url, entry) {
+    var store = getSessionStore();
+    if (!store || !url) {
+      return;
+    }
+    try {
+      store.setItem(buildCacheKey(url), JSON.stringify(entry));
+    } catch (e) {
+      // quota dépassé ou stockage restreint -> on continue sans cache
+    }
+  }
+
+  // =======================================================================
+  // 4. FONCTIONS DOM — chacune fait UNE seule chose sur des éléments déjà
+  //    résolus (aucune ne va chercher elle-même les éléments dans le
+  //    document ; elles reçoivent un objet `elements` déjà construit par
+  //    queryCardElements). Ça les rend testables avec de faux objets
+  //    {style:{}, classList:{...}} sans dépendre d'un vrai DOM.
+  // =======================================================================
+
+  /** Le HTML interne de la card (avatar + zone de texte), sans le survol/wrapper. */
+  function buildCardMarkup() {
+    return (
+      '<div class="lpc-avatar">' +
+        '<img class="lpc-avatar-img" alt="" />' +
+        '<span class="lpc-avatar-fallback"></span>' +
+      '</div>' +
+      '<div class="lpc-body">' +
+        '<div class="lpc-title"></div>' +
+        '<div class="lpc-subtitle"></div>' +
+        '<div class="lpc-desc"></div>' +
+      '</div>'
+    );
+  }
+
+  /** Regroupe les références DOM utilisées dans une card, en un seul endroit. */
+  function queryCardElements(card) {
+    return {
+      card: card,
+      img: card.querySelector('.lpc-avatar-img'),
+      fallback: card.querySelector('.lpc-avatar-fallback'),
+      titleEl: card.querySelector('.lpc-title'),
+      subtitleEl: card.querySelector('.lpc-subtitle'),
+      descEl: card.querySelector('.lpc-desc')
+    };
+  }
+
+  function setCardOrientation(card, orientation) {
+    card.setAttribute('data-avatar-orientation', orientation);
+  }
+
+  function clearCardOrientation(card) {
+    card.removeAttribute('data-avatar-orientation');
+  }
+
+  /** Affiche l'image (déjà chargée) et masque le repli. */
+  function showAvatarImage(elements) {
+    elements.img.style.display = 'block';
+    elements.fallback.style.display = 'none';
+    elements.fallback.classList.remove('lpc-loading');
+  }
+
+  /** Affiche le repli (lettre) et masque l'image ; réinitialise l'orientation. */
+  function showAvatarFallback(elements, title) {
+    elements.img.style.display = 'none';
+    elements.fallback.style.display = 'flex';
+    elements.fallback.classList.remove('lpc-loading');
+    elements.fallback.textContent = initialOf(title);
+    clearCardOrientation(elements.card);
+  }
+
+  /** Bascule l'indicateur visuel "chargement en cours" sur le repli. */
+  function setFallbackLoading(elements, isLoading) {
+    if (isLoading) {
+      elements.fallback.classList.add('lpc-loading');
+    } else {
+      elements.fallback.classList.remove('lpc-loading');
+    }
+  }
+
+  /**
+   * Réinitialisation SYNCHRONE de l'avatar, à appeler avant toute nouvelle
+   * requête image. Sans ça, l'ancienne image reste affichée pendant tout
+   * le chargement de la nouvelle : d'où le "flash" de l'avatar du lien
+   * précédent quand on survole rapidement deux liens qui s'enchaînent.
+   * On détache aussi les anciens handlers : un onload/onerror qui
+   * arriverait en retard pour l'image précédente ne doit jamais toucher
+   * la card une fois qu'on est passé au contenu suivant.
+   */
+  function resetAvatarForNewContent(elements, title) {
+    elements.img.onerror = null;
+    elements.img.onload = null;
+    elements.img.removeAttribute('src');
+    showAvatarFallback(elements, title);
+  }
+
+  /** Remplit titre / sous-titre / description (et leur visibilité). */
+  function fillTextFields(elements, data) {
+    elements.titleEl.textContent = data.title;
+    elements.subtitleEl.textContent = data.subtitle;
+    elements.subtitleEl.style.display = data.subtitle ? '' : 'none';
+    elements.descEl.textContent = data.desc;
+    elements.descEl.style.display = data.desc ? '' : 'none';
+  }
+
+  /**
+   * Construit les handlers onload/onerror pour le chargement d'une image
+   * d'avatar donnée (fonctions courtes, chacune un seul rôle : mettre à
+   * jour le cache puis basculer l'affichage).
+   */
+  function createAvatarLoadHandlers(elements, data, options) {
+    var cacheEnabled = !!options.useSessionCache;
+
+    function onError() {
+      if (cacheEnabled) {
+        writeImageCache(data.image, { ok: false });
+      }
+      showAvatarFallback(elements, data.title);
+    }
+
+    function onLoad() {
+      var entry = buildAvatarCacheEntry(
+        elements.img.naturalWidth,
+        elements.img.naturalHeight,
+        options.orientationTolerance
+      );
+      if (cacheEnabled) {
+        writeImageCache(data.image, entry);
+      }
+      setCardOrientation(elements.card, entry.orientation);
+      showAvatarImage(elements);
+    }
+
+    return { onLoad: onLoad, onError: onError };
+  }
+
+  /**
+   * Orchestration du chargement d'un avatar : consulte le cache pour
+   * éviter de retenter une URL connue en échec, sinon attache les
+   * handlers et lance la requête.
+   */
+  function loadAvatar(elements, data, options) {
+    var cacheEnabled = !!options.useSessionCache;
+    var cached = cacheEnabled ? readImageCache(data.image) : null;
+
+    if (cached && cached.ok === false) {
+      showAvatarFallback(elements, data.title);
+      return;
+    }
+
+    setFallbackLoading(elements, true);
+    var handlers = createAvatarLoadHandlers(elements, data, options);
+    elements.img.onerror = handlers.onError;
+    elements.img.onload = handlers.onLoad;
+    elements.img.src = data.image;
+  }
+
+  /** Applique les styles de position calculés par computePosition() à la card. */
+  function applyCardPosition(card, pos, scrollX, scrollY) {
+    card.style.top = (pos.top + scrollY) + 'px';
+    card.style.left = (pos.left + scrollX) + 'px';
+    card.style.setProperty('--lpc-tail-left', pos.tailLeft + 'px');
+    card.setAttribute('data-placement', pos.placement);
+  }
+
+  function setLinkActive(el) {
+    if (el) {
+      el.classList.add('lpc-link-active');
+    }
+  }
+
+  function clearLinkActive(el) {
+    if (el) {
+      el.classList.remove('lpc-link-active');
+    }
+  }
+
+  // =======================================================================
+  // 5. CLASSE PRINCIPALE — chaque méthode orchestre les fonctions
+  //    ci-dessus, elle ne porte quasiment aucune logique propre.
+  // =======================================================================
 
   var DEFAULTS = {
     selector: 'a[data-card-title], a[data-card-image]',
     showDelay: 150,
     hideDelay: 120,
     offset: 12,
+    orientationTolerance: 0.08,
+    // '' = on ne pose PAS l'attribut referrerpolicy, on laisse le
+    // comportement par défaut du navigateur. Forcer "no-referrer" casse
+    // le chargement sur de nombreux CDN (YouTube, IMDB, etc.) qui
+    // appliquent une protection anti-hotlink refusant les requêtes sans
+    // en-tête Referer -> onerror -> repli silencieux sur la lettre.
+    imgReferrerPolicy: '',
+    // Cache (sessionStorage) du résultat de chargement par URL d'image,
+    // pour ne pas rejouer tout le cycle repli/chargement sur un lien déjà
+    // vu pendant la session. Mettre à false pour désactiver.
+    useSessionCache: true,
     container: null // par défaut document.body
   };
 
   function LinkPreviewCard(options) {
-    var opts = {};
-    var key;
-    for (key in DEFAULTS) {
-      if (Object.prototype.hasOwnProperty.call(DEFAULTS, key)) {
-        opts[key] = DEFAULTS[key];
-      }
-    }
-    if (options) {
-      for (key in options) {
-        if (Object.prototype.hasOwnProperty.call(options, key)) {
-          opts[key] = options[key];
-        }
-      }
-    }
-    this.options = opts;
+    this.options = mergeOptions(DEFAULTS, options);
 
     this.card = null;
     this.currentTarget = null;
     this.showTimer = null;
     this.hideTimer = null;
     this.enabled = false;
+    this._lastPointerY = null;
+    this._activeLink = null;
 
     this._onMouseOver = this._onMouseOver.bind(this);
     this._onMouseOut = this._onMouseOut.bind(this);
@@ -306,6 +760,7 @@
     if (this.card && this.card.parentNode) {
       this.card.parentNode.removeChild(this.card);
     }
+    this._clearActiveLink();
     this.card = null;
     this.currentTarget = null;
     this.enabled = false;
@@ -315,19 +770,15 @@
     var card = document.createElement('div');
     card.className = 'lpc-card';
     card.setAttribute('role', 'tooltip');
-    card.innerHTML =
-      '<div class="lpc-avatar">' +
-        '<img class="lpc-avatar-img" alt="" referrerpolicy="no-referrer" loading="lazy" />' +
-        '<span class="lpc-avatar-fallback"></span>' +
-      '</div>' +
-      '<div class="lpc-body">' +
-        '<div class="lpc-title"></div>' +
-        '<div class="lpc-subtitle"></div>' +
-        '<div class="lpc-desc"></div>' +
-      '</div>';
+    card.innerHTML = buildCardMarkup();
 
     card.addEventListener('mouseenter', this._onCardMouseEnter);
     card.addEventListener('mouseleave', this._onCardMouseLeave);
+
+    if (this.options.imgReferrerPolicy) {
+      var img = card.querySelector('.lpc-avatar-img');
+      img.referrerPolicy = this.options.imgReferrerPolicy;
+    }
 
     var container = this.options.container || document.body;
     container.appendChild(card);
@@ -336,12 +787,13 @@
 
   LinkPreviewCard.prototype._onMouseOver = function (event) {
     var target = event.target.closest ? event.target.closest(this.options.selector) : null;
-    if (!target || target === this.currentTarget) {
+    if (shouldIgnoreHover(target, this.currentTarget)) {
       return;
     }
 
     clearTimeout(this.hideTimer);
     this.currentTarget = target;
+    this._lastPointerY = typeof event.clientY === 'number' ? event.clientY : null;
 
     var self = this;
     clearTimeout(this.showTimer);
@@ -355,10 +807,7 @@
     if (!target) {
       return;
     }
-
-    var related = event.relatedTarget;
-    var stillInside = related && (target.contains(related) || (this.card && this.card.contains(related)));
-    if (stillInside) {
+    if (isStillInsideOnMouseOut(event.relatedTarget, target, this.card)) {
       return;
     }
 
@@ -382,41 +831,31 @@
     }, this.options.hideDelay);
   };
 
+  /** Remplit la card (avatar + textes) pour le lien donné. Orchestration pure. */
   LinkPreviewCard.prototype._fillContent = function (target) {
     var data = readCardData(target);
+    var elements = queryCardElements(this.card);
 
-    var img = this.card.querySelector('.lpc-avatar-img');
-    var fallback = this.card.querySelector('.lpc-avatar-fallback');
-    var titleEl = this.card.querySelector('.lpc-title');
-    var subtitleEl = this.card.querySelector('.lpc-subtitle');
-    var descEl = this.card.querySelector('.lpc-desc');
-
-    var showFallback = function () {
-      img.style.display = 'none';
-      fallback.style.display = 'flex';
-      fallback.textContent = initialOf(data.title);
-    };
-
-    // on retire l'ancien handler pour éviter les doublons entre deux survols
-    img.onerror = null;
+    resetAvatarForNewContent(elements, data.title);
+    fillTextFields(elements, data);
 
     if (data.image) {
-      img.onerror = showFallback; // URL cassée / expirée / bloquée -> repli propre
-      img.style.display = 'block';
-      fallback.style.display = 'none';
-      img.src = data.image;
-    } else {
-      img.removeAttribute('src');
-      showFallback();
+      loadAvatar(elements, data, this.options);
     }
+  };
 
-    titleEl.textContent = data.title;
+  /** Marque `target` comme "actif" (et retire l'état de l'ancien lien actif). */
+  LinkPreviewCard.prototype._setActiveLink = function (target) {
+    if (this._activeLink && this._activeLink !== target) {
+      clearLinkActive(this._activeLink);
+    }
+    setLinkActive(target);
+    this._activeLink = target;
+  };
 
-    subtitleEl.textContent = data.subtitle;
-    subtitleEl.style.display = data.subtitle ? '' : 'none';
-
-    descEl.textContent = data.desc;
-    descEl.style.display = data.desc ? '' : 'none';
+  LinkPreviewCard.prototype._clearActiveLink = function () {
+    clearLinkActive(this._activeLink);
+    this._activeLink = null;
   };
 
   LinkPreviewCard.prototype._show = function (target) {
@@ -428,9 +867,11 @@
     this.card.style.visibility = 'hidden';
     this.card.style.display = 'flex';
 
-    var triggerRect = target.getBoundingClientRect();
+    // getClientRects() : un rect par ligne réellement affichée, pour ne
+    // pas se faire piéger par un lien inline qui wrap sur plusieurs lignes.
+    var triggerRect = pickRectForPointer(target, this._lastPointerY);
     var cardRect = this.card.getBoundingClientRect();
-    var viewport = { width: window.innerWidth, height: window.innerHeight };
+    var viewport = getViewportSize(window);
     var pos = computePosition(
       triggerRect,
       { width: cardRect.width, height: cardRect.height },
@@ -438,13 +879,12 @@
       this.options.offset
     );
 
-    this.card.style.top = (pos.top + window.scrollY) + 'px';
-    this.card.style.left = (pos.left + window.scrollX) + 'px';
-    this.card.style.setProperty('--lpc-tail-left', pos.tailLeft + 'px');
-    this.card.setAttribute('data-placement', pos.placement);
+    applyCardPosition(this.card, pos, window.scrollX, window.scrollY);
 
     this.card.style.visibility = 'visible';
     this.card.classList.add('lpc-visible');
+
+    this._setActiveLink(target);
   };
 
   LinkPreviewCard.prototype._hide = function () {
@@ -453,6 +893,7 @@
     }
     this.card.classList.remove('lpc-visible');
     this.currentTarget = null;
+    this._clearActiveLink();
 
     var card = this.card;
     setTimeout(function () {
@@ -462,11 +903,41 @@
     }, 150);
   };
 
-  // Exposées pour les tests unitaires (fonctions pures, sans DOM complet requis)
+  // -----------------------------------------------------------------------
+  // Exposées en statique : chaque fonction ci-dessus est testable seule,
+  // sans instancier LinkPreviewCard ni dépendre du reste du fichier.
+  // -----------------------------------------------------------------------
   LinkPreviewCard.isHoverCapable = isHoverCapable;
+  LinkPreviewCard.classifyOrientation = classifyOrientation;
+  LinkPreviewCard.buildAvatarCacheEntry = buildAvatarCacheEntry;
   LinkPreviewCard.computePosition = computePosition;
+  LinkPreviewCard.pickRectForPointer = pickRectForPointer;
   LinkPreviewCard.readCardData = readCardData;
   LinkPreviewCard.initialOf = initialOf;
+  LinkPreviewCard.mergeOptions = mergeOptions;
+  LinkPreviewCard.shouldIgnoreHover = shouldIgnoreHover;
+  LinkPreviewCard.isStillInsideOnMouseOut = isStillInsideOnMouseOut;
+  LinkPreviewCard.getViewportSize = getViewportSize;
+
+  LinkPreviewCard.buildCacheKey = buildCacheKey;
+  LinkPreviewCard.safeJsonParse = safeJsonParse;
+  LinkPreviewCard.readImageCache = readImageCache;
+  LinkPreviewCard.writeImageCache = writeImageCache;
+
+  LinkPreviewCard.buildCardMarkup = buildCardMarkup;
+  LinkPreviewCard.queryCardElements = queryCardElements;
+  LinkPreviewCard.setCardOrientation = setCardOrientation;
+  LinkPreviewCard.clearCardOrientation = clearCardOrientation;
+  LinkPreviewCard.showAvatarImage = showAvatarImage;
+  LinkPreviewCard.showAvatarFallback = showAvatarFallback;
+  LinkPreviewCard.setFallbackLoading = setFallbackLoading;
+  LinkPreviewCard.resetAvatarForNewContent = resetAvatarForNewContent;
+  LinkPreviewCard.fillTextFields = fillTextFields;
+  LinkPreviewCard.createAvatarLoadHandlers = createAvatarLoadHandlers;
+  LinkPreviewCard.loadAvatar = loadAvatar;
+  LinkPreviewCard.applyCardPosition = applyCardPosition;
+  LinkPreviewCard.setLinkActive = setLinkActive;
+  LinkPreviewCard.clearLinkActive = clearLinkActive;
   LinkPreviewCard.injectStyles = injectStyles;
 
   return LinkPreviewCard;
